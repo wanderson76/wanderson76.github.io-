@@ -17,7 +17,13 @@ Including another URLconf
 
 from django.contrib import admin
 from django.urls import path
+from fazenda.views import dashboard_fazenda, disparar_alerta, controle_atuador # Importe a nova view
 
 urlpatterns = [
-    path("admin/", admin.site.urls),
+    path('admin/', admin.site.urls),
+    path('', dashboard_fazenda, name='dashboard'),
+    path('disparar-alerta/', disparar_alerta, name='disparar_alerta'),
+    
+    # Rota dinâmica para o controle:
+    path('controle/<str:equipamento>/<str:valor>/', controle_atuador, name='controle'),
 ]
