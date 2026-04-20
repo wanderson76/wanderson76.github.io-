@@ -2,67 +2,86 @@ import os
 import django
 import serial
 import time
-import json
 
-# Configuração do Django
+# --- 1. CONFIGURAÇÃO DO AMBIENTE DJANGO ---
+# Isso permite que o script salve dados diretamente no seu banco de dados
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings')
 django.setup()
+
 from fazenda.models import DadosSensor, ComandoAtuador
 
-# Tente identificar a porta. No Linux/Codespaces geralmente é /dev/ttyACM0 ou /dev/ttyUSB0
-PORTA = '/dev/ttyACM0' 
-BAUD = 115200 
+# --- 2. CONFIGURAÇÃO DO HARDWARE ---
+PORTA_LEGO = '/dev/ttyACM0'  # Porta que validamos no seu Linux
+BAUD_RATE = 115200
 
-def enviar_comando_lego(ser, comando_python):
-    """Envia uma linha de comando MicroPython para o Hub LEGO"""
-    full_command = f"{comando_python}\r\n"
-    ser.write(full_command.encode())
-    time.sleep(0.1)
-
-try:
-    ser = serial.Serial(PORTA, BAUD, timeout=1)
-    print("🧱 Hub LEGO detectado! Inicializando sistema da Fazenda...")
-    
-    # Limpa o console do LEGO e prepara para comandos diretos
-    ser.write(b'\x03') # Ctrl+C (Interrompe qualquer programa rodando no Hub)
+def inicializar_hub(conexao):
+    """Prepara o Hub com as bibliotecas necessárias do SPIKE 3"""
+    print("🧹 Resetando console do Hub...")
+    conexao.write(b'\x03') # Ctrl+C para parar qualquer programa rodando
+    time.sleep(1)
+    conexao.write(b'\x03')
     time.sleep(0.5)
-    enviar_comando_lego(ser, "import hub, motor, sensor")
+    
+    print("📦 Carregando módulos (motor, port, color_sensor, light_matrix)...")
+    conexao.write(b"import motor, port, color_sensor, hub\r\n")
+    time.sleep(0.5)
+    conexao.write(b"from hub import light_matrix\r\n")
+    time.sleep(0.5)
+    print("✅ Hub pronto para a ação!")
 
-    while True:
-        # --- 1. LER SENSORES DO LEGO (Simulando a Estação Meteorológica) ---
-        # Vamos pedir ao LEGO para imprimir os valores e nós lemos aqui
-        enviar_comando_lego(ser, "print(json.dumps({'dist': hub.port.C.device.get(), 'cor': hub.port.D.device.get()}))")
+def rodar_coletor():
+    try:
+        ser = serial.Serial(PORTA_LEGO, BAUD_RATE, timeout=1)
+        inicializar_hub(ser)
         
-        linha = ser.readline().decode('utf-8').strip()
-        if linha.startswith('{'):
-            try:
-                dados_lego = json.loads(linha)
-                # Exemplo: Usando Sensor de Distância (Porta C) como Nível de Reservatório
-                distancia = dados_lego.get('dist', [999])[0]
-                # Exemplo: Usando Sensor de Cor (Porta D) para detectar Noite/Dia
-                cor = dados_lego.get('cor', [0])[0]
-                
-                print(f"📊 LEGO -> Distância: {distancia}mm | Cor: {cor}")
-            except: pass
-
-        # --- 2. ATUAR NOS MOTORES (Comandos do Dashboard) ---
-        comando = ComandoAtuador.objects.filter(executado=False).first()
-        if comando:
-            if comando.equipamento == 'MOTOR':
-                # Motor Grande na Porta A (Ex: Moenda ou Roda d'água)
-                vel = 50 if comando.valor else 0
-                enviar_comando_lego(ser, f"hub.port.A.motor.run_at_speed({vel})")
+        print("\n🚀 Iniciando loop de monitoramento (Pressione Ctrl+C para parar)")
+        
+        while True:
+            # --- A. LEITURA DE SENSORES (Telemetria) ---
+            # Vamos ler a Cor/Reflexão na Porta D (Luminosidade da Fazenda)
+            ser.write(b"print(color_sensor.reflection(port.D))\r\n")
+            linha = ser.readline().decode('utf-8').strip()
             
-            elif comando.equipamento == 'BOMBA':
-                # Motor Médio na Porta B (Ex: Irrigação)
-                vel = 100 if comando.valor else 0
-                enviar_comando_lego(ser, f"hub.port.B.motor.run_at_speed({vel})")
+            if linha.isdigit():
+                valor_luz = int(linha)
+                # Salva no Banco de Dados para aparecer no Dashboard
+                DadosSensor.objects.create(
+                    luminosidade=valor_luz,
+                    temperatura=24.5, # Exemplo fixo enquanto a estação está off
+                    umidade_ar=55.0
+                )
+                print(f"☀️ Sensor de Luz: {valor_luz}%")
 
-            comando.executado = True
-            comando.save()
-            print(f"🚀 Comando LEGO executado: {comando.equipamento} -> {comando.valor}")
+            # --- B. EXECUÇÃO DE COMANDOS (Atuadores) ---
+            # Busca comandos pendentes enviados pelo site (Dashboard)
+            comando = ComandoAtuador.objects.filter(executado=False).first()
+            
+            if comando:
+                if comando.equipamento == 'PORTOES':
+                    if comando.valor == 'ABRIR':
+                        print("🔓 Abrindo Portões (Motores F e B)...")
+                        ser.write(b"motor.run(port.F, -500)\r\n")
+                        ser.write(b"motor.run(port.B, 500)\r\n")
+                        ser.write(b"light_matrix.write('OPEN')\r\n")
+                    else:
+                        print("🔒 Fechando Portões...")
+                        ser.write(b"motor.stop(port.F)\r\n")
+                        ser.write(b"motor.stop(port.B)\r\n")
+                        ser.write(b"light_matrix.write('SAFE')\r\n")
+                
+                # Marca como executado para não repetir o comando
+                comando.executado = True
+                comando.save()
 
-        time.sleep(1)
+            time.sleep(1) # Espera 1 segundo para a próxima leitura
 
-except Exception as e:
-    print(f"❌ Erro: {e}. Verifique se o Hub está ligado e na porta correta.")
+    except serial.SerialException:
+        print("❌ ERRO: Hub desconectado ou porta ocupada. Verifique o cabo USB.")
+    except KeyboardInterrupt:
+        print("\n👋 Script encerrado pelo professor.")
+    finally:
+        if 'ser' in locals() and ser.is_open:
+            ser.close()
+
+if __name__ == "__main__":
+    rodar_coletor()

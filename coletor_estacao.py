@@ -12,7 +12,7 @@ django.setup()
 from fazenda.models import DadosSensor, ComandoAtuador
 
 # 2. Configurações de Conexão
-PORTA = '/dev/ttyACM0'  # Padrão para LEGO Hub no Linux/Ubuntu
+PORTA = '/dev/ttyACM1'  # Padrão para LEGO Hub no Linux/Ubuntu
 BAUD = 115200          # Velocidade padrão do MicroPython no LEGO Hub
 MODO_SIMULADO = False
 

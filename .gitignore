@@ -1,0 +1,20 @@
+# Ambientes Virtuais
+venv/
+env/
+.venv/
+
+# Banco de Dados
+db.sqlite3
+db.sqlite3-journal
+
+# Python Cache
+**/__pycache__/
+*.pyc
+
+# Segredos
+.env
+
+# Logs e IDEs
+*.log
+.vscode/
+.idea/
